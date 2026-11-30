@@ -51,6 +51,18 @@ export type Settings = { theme?: 'light' | 'dark'; language?: string; /** what t
   aiApps?: boolean
   /** those AI apps may also change meetings, notes and a few settings (never delete for good); off unless turned on */
   aiAppChanges?: boolean
+  /** a recording starts by itself when a call starts; off unless turned on (recording people needs their consent) */
+  startWhenCallStarts?: boolean
+  /** while a meeting records, the text of the call's window is read and saved with it (screenText, a Mac prototype); off
+   * unless turned on, and for now only by putting "screenText": true in settings.json: there is no switch in Settings yet.
+   * Only the call's own window is read: no other window of any app, unless the two settings below say so. */
+  screenText?: boolean
+  /** "display": read the whole display the front window is on, any app, not just the call's window. The person's own choice
+   * and never the default; every reading it makes says "Whole display (any app)". Anything else means the call window only. */
+  screenTextScope?: 'call' | 'display'
+  /** apps (by bundle id, like "com.apple.iWork.Keynote") whose normal windows are read too, beside the call window: what
+   * the person shares from, named by the person. Nothing else is read. */
+  screenTextApps?: string[]
   /** a recording stops by itself when its call ends; on unless turned off (false: ask first) */
   stopWhenCallEnds?: boolean
   detectMeetingsAutomatically?: boolean
@@ -96,6 +108,15 @@ export const summaryTimingSetting = (s: Settings): SummaryTiming => s.summaryTim
 
 export const summaryLanguageSetting = (s: Settings): string => isLocale(s.summaryLanguage) ? s.summaryLanguage : ''
 
+/** "Start recording when a call starts": off by default */
+export const startsWhenCallStarts = (s: Settings): boolean => s.startWhenCallStarts === true
+/** Reading the screen during meetings: off by default */
+export const screenTextOn = (s: Settings): boolean => s.screenText === true
+/** The whole display is read only when the person said so, exactly: anything else (nothing, a typo, another word) is the call window only */
+export const screenTextWholeDisplay = (s: Settings): boolean => s.screenTextScope === 'display'
+/** The extra apps to read, as bundle ids: only things that look like one, at most 20 (a wrong entry reads nothing) */
+export const screenTextApps = (s: Settings): string[] =>
+  Array.isArray(s.screenTextApps) ? [...new Set(s.screenTextApps.filter((id): id is string => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{1,99}$/.test(id)))].slice(0, 20) : []
 /** "Stop recording when the call ends": on by default */
 export const stopsWhenCallEnds = (s: Settings): boolean => s.stopWhenCallEnds !== false
 export const detectsMeetings = (s: Settings): boolean => s.detectMeetingsAutomatically !== false

@@ -1,5 +1,6 @@
 import { BrowserWindow, ipcMain, nativeTheme } from 'electron'
-import { detectsMeetings, includesRecordingCredit, loadSettings, localeOf, recordingReminderOn, spokenSetting, stopsWhenCallEnds, updateSettings, visibilityOf, summaryLanguageSetting, transcriptionTimingSetting, summaryTimingSetting } from './settings'
+import { detectsMeetings, includesRecordingCredit, loadSettings, localeOf, recordingReminderOn, screenTextApps, screenTextOn, screenTextWholeDisplay, spokenSetting, startsWhenCallStarts, stopsWhenCallEnds, updateSettings, visibilityOf, summaryLanguageSetting, transcriptionTimingSetting, summaryTimingSetting } from './settings'
+import { NEVER_READ } from './screenText'
 import { systemLocale } from './locale'
 import { PERMISSION_KINDS, type PermissionKind, type Permissions } from './permissions'
 import { firstRunPlan, missing, nudge } from '../shared/onboarding'
@@ -26,6 +27,8 @@ export function hookPreferences(d: { file: string; permissions: Permissions; ask
   detectionChanged?(on: boolean): void
   usedGranola?: boolean
   recordingPillChanged?(on: boolean): void
+  /** reading the text of the call's window (screenText): the settings changed, so the meeting recording follows at once; ask: the Mac's own Screen Recording prompt (null: no such thing here); apps: the apps running now, to pick from */
+  screenText?: { changed(): void; ask(): Promise<boolean | null>; apps(): Promise<Array<{ id: string; name: string }>> }
   /** the spoken language changed: the meeting being recorded follows it where it can */
   onSpoken?: (v: Spoken) => void
   /** the permissions this computer has (supportedKinds in platform.ts); a Mac has them all */
@@ -62,7 +65,7 @@ export function hookPreferences(d: { file: string; permissions: Permissions; ask
     // what the Mac says, so a change in System Settings shows here
     // locale: every window (main, card, widget) shows the interface language
     // language: the one picked ('' is the Mac's); locale: the one in use; systemLocale: the Mac's, for the picker
-    return { detectMeetingsAutomatically: detectsMeetings(s), theme: s.theme ?? 'system', openAtLogin: d.loginOn(s.openAtLogin), showInMenuBar: visible.showInMenuBar, showNextMeeting: s.showNextMeeting !== false, showRecordingPill: visible.showRecordingPill, appVisibility: !visible.showInMenuBar ? 'dock' : visible.showInDock ? 'both' : 'menu-bar', language: isLocale(s.language) ? s.language : '', locale: localeOf(s, systemLocale()), systemLocale: systemLocale(), myName: s.myName?.trim() || d.macName(), macName: d.macName(), stopWhenCallEnds: stopsWhenCallEnds(s), recordingReminder: recordingReminderOn(s), liveTranscript: transcriptionTimingSetting(s) === 'live', transcriptionTiming: transcriptionTimingSetting(s), summaryTiming: summaryTimingSetting(s), includeRecordingCredit: includesRecordingCredit(s), keepRecordings: s.keepRecordings !== false, jargon: cleanJargon(s.jargon), spoken: spokenSetting(s), summaryLanguage: summaryLanguageSetting(s) }
+    return { detectMeetingsAutomatically: detectsMeetings(s), theme: s.theme ?? 'system', openAtLogin: d.loginOn(s.openAtLogin), showInMenuBar: visible.showInMenuBar, showNextMeeting: s.showNextMeeting !== false, showRecordingPill: visible.showRecordingPill, appVisibility: !visible.showInMenuBar ? 'dock' : visible.showInDock ? 'both' : 'menu-bar', language: isLocale(s.language) ? s.language : '', locale: localeOf(s, systemLocale()), systemLocale: systemLocale(), myName: s.myName?.trim() || d.macName(), macName: d.macName(), startWhenCallStarts: startsWhenCallStarts(s), screenText: screenTextOn(s), screenTextScope: screenTextWholeDisplay(s) ? 'display' : 'call', screenTextApps: screenTextApps(s), stopWhenCallEnds: stopsWhenCallEnds(s), recordingReminder: recordingReminderOn(s), liveTranscript: transcriptionTimingSetting(s) === 'live', transcriptionTiming: transcriptionTimingSetting(s), summaryTiming: summaryTimingSetting(s), includeRecordingCredit: includesRecordingCredit(s), keepRecordings: s.keepRecordings !== false, jargon: cleanJargon(s.jargon), spoken: spokenSetting(s), summaryLanguage: summaryLanguageSetting(s) }
   }
   ipcMain.handle('settings:get', read)
   ipcMain.handle('settings:detect-meetings', (_e, on: unknown) => {
@@ -96,6 +99,37 @@ export function hookPreferences(d: { file: string; permissions: Permissions; ask
     updateSettings(d.file, { theme: v === 'system' ? undefined : v })
     nativeTheme.themeSource = v
   })
+  // off is the default, so only on is written down
+  ipcMain.handle('settings:auto-start', (_e, on: unknown) => {
+    if (typeof on !== 'boolean') return
+    updateSettings(d.file, { startWhenCallStarts: on ? true : undefined })
+  })
+  // Reading the text of the call's window. The meeting recording now follows each change at once: off stops the reading now.
+  // Turning it on asks the Mac for Screen Recording (its own prompt), and says whether it is allowed already.
+  ipcMain.handle('settings:screen-text', async (_e, on: unknown): Promise<{ granted: boolean | null } | undefined> => {
+    if (typeof on !== 'boolean') return undefined
+    updateSettings(d.file, { screenText: on ? true : undefined })
+    if (!on) { d.screenText?.changed(); return { granted: null } }
+    const granted = await d.screenText?.ask().catch(() => null) ?? null
+    // The setting may have been turned off while the permission prompt was open.
+    if (screenTextOn(loadSettings(d.file))) d.screenText?.changed()
+    return { granted }
+  })
+  // 'display' is the person's own choice of the whole display; anything else is the call window only (the default, not written)
+  ipcMain.handle('settings:screen-text-scope', (_e, v: unknown) => {
+    if (v !== 'display' && v !== 'call') return
+    updateSettings(d.file, { screenTextScope: v === 'display' ? 'display' : undefined })
+    d.screenText?.changed()
+  })
+  // the apps read beside the call window: cleaned like they are read (bundle ids, no repeats), and never one that is never read
+  ipcMain.handle('settings:screen-text-apps', (_e, v: unknown): string[] => {
+    const apps = screenTextApps({ screenTextApps: Array.isArray(v) ? v as string[] : [] }).filter((id) => !NEVER_READ.includes(id))
+    updateSettings(d.file, { screenTextApps: apps.length ? apps : undefined })
+    d.screenText?.changed()
+    return apps
+  })
+  ipcMain.handle('settings:screen-text-running', async (): Promise<Array<{ id: string; name: string }>> =>
+    ((await d.screenText?.apps().catch(() => [])) ?? []).filter((a) => !NEVER_READ.includes(a.id)))
   // on is the default, so only off is written down
   ipcMain.handle('settings:auto-stop', (_e, on: unknown) => {
     if (typeof on !== 'boolean') return

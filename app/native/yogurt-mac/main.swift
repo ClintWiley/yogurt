@@ -24,6 +24,29 @@
 //                                    → one JSON line every MS ms until stdin closes: the call app's meeting windows as
 //                                       accessibility trees {"t","app","windows":[{"title","id","tree"}]}, or {"t","error"};
 //                                       with --pid, only the app processes those mic processes belong to
+//   yogurt-mac screen-auth           → asks to record the screen once (the system's own prompt), then {"granted":bool}
+//   yogurt-mac screen-ocr FILE [--fast]
+//                                    → {"text","lines"}: the text in an image file (Apple's Vision; no permission needed)
+//   yogurt-mac screen-diff FILE FILE → {"changed","wouldRead"}: how much of the picture changed between two image files, and whether
+//                                       screen-watch would read the second one (for checking the threshold)
+//   yogurt-mac screen-apps           → {"apps":[{"id","name"}]}: the apps running now that have a window of their own (to pick apps to read)
+//   yogurt-mac screen-select         → reads {"windows","callWindowIds","also","exclude"} as JSON on stdin and prints which windows
+//                                       screen-watch would read: [{"id","kind"}] (no screen and no permission needed: for tests)
+//   yogurt-mac screen-watch MS [--once] [--fast] [--call-app ID]... [--also ID]... [--display] [--exclude ID]...
+//                                    → every MS ms, a snapshot of each window it may read, each on its own: when a window's picture
+//                                       changed enough (checked on a small grey copy, before the costly reading) and its text
+//                                       differs: one JSON line {"t","scope","app","bundleId","text","lines","changed"} until stdin
+//                                       closes. {"t","error"} when it cannot look (error "no-permission" ends it).
+//                                       What may be read, and nothing else (every other window of every app stays unseen):
+//                                       --call-app: the live call window of those apps (scope "call": found as Yogurt's call names
+//                                         find it: Zoom's meeting window, a Teams window with Leave or Mute, a browser tab on Meet)
+//                                       --also: any normal window of those apps, the person's own choice (scope "also")
+//                                       --display: the whole display the front window is on, the person's own choice (scope
+//                                         "display", app "Whole display (any app)": the words may be from any app)
+//                                       --exclude: those apps' windows are never read, by any of the above
+//                                       --once: one look, always read, then exit.
+//                                       With none of --call-app, --also, --display nothing is read (error "nothing-to-read").
+//                                       Pictures are never saved: only the text leaves this process.
 import AVFoundation
 import AppKit
 import CoreAudio
@@ -708,6 +731,38 @@ case "call-watch":
   watchCalls(every: max(100, every), ids: rest, pids: pids)
 case "mic-devices":
   out(["devices": inputDevices()])
+case "screen-auth":
+  if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
+  out(["granted": CGPreflightScreenCaptureAccess()])
+case "screen-ocr":
+  guard args.count >= 2, let image = loadImage(args[1]) else { fail("screen-ocr FILE [--fast]") }
+  let read = recognizeText(image, fast: args.contains("--fast"))
+  out(["text": read.text, "lines": read.lines])
+case "screen-diff":
+  guard args.count >= 3, let before = loadImage(args[1]), let after = loadImage(args[2]) else { fail("screen-diff FILE FILE") }
+  let share = changedShare(thumbnail(before), thumbnail(after))
+  out(["changed": (share * 10_000).rounded() / 10_000, "wouldRead": share >= changeThreshold])
+case "screen-apps":
+  out(["apps": runningAppsList()])
+case "screen-select":
+  runScreenSelect()
+case "screen-watch":
+  let usage = "screen-watch MS [--once] [--fast] [--call-app ID]... [--also ID]... [--display] [--exclude ID]..."
+  guard args.count >= 2, let every = Int(args[1]) else { fail(usage) }
+  var scope = ScreenScope(callApps: [], also: [], display: false, excluded: [])
+  var i = 2
+  while i < args.count {
+    let value = i + 1 < args.count ? args[i + 1] : nil
+    switch (args[i], value) {
+    case ("--exclude", let v?): scope.excluded.insert(v); i += 2
+    case ("--call-app", let v?): scope.callApps.append(v); i += 2
+    case ("--also", let v?): scope.also.insert(v); i += 2
+    case ("--display", _): scope.display = true; i += 1
+    default: i += 1
+    }
+  }
+  // never faster than every 2 s: a look is a screenshot and a reading of its text
+  watchScreen(every: max(2000, every), scope: scope, fast: args.contains("--fast"), once: args.contains("--once"))
 default:
-  fail("usage: yogurt-mac calendar-status | calendar-auth | events FROM TO | mic-apps | mic-watch | running-apps ID... | browser-title ID | permissions | media-auth | mic-auth | audio-auth | media-pause | media-resume ID... | mic-devices | ax-auth | call-watch MS [--pid N]... ID...")
+  fail("usage: yogurt-mac calendar-status | calendar-auth | events FROM TO | mic-apps | mic-watch | running-apps ID... | browser-title ID | permissions | media-auth | mic-auth | audio-auth | media-pause | media-resume ID... | mic-devices | ax-auth | call-watch MS [--pid N]... ID... | screen-auth | screen-ocr FILE [--fast] | screen-diff FILE FILE | screen-apps | screen-select | screen-watch MS [--once] [--fast] [--call-app ID]... [--also ID]... [--display] [--exclude ID]...")
 }

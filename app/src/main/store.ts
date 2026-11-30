@@ -51,6 +51,8 @@ export type Meeting = {
   /** when it was moved to the Trash; there it is out of every list, search and chat until restored */
   trashedAt?: number
 }
+/** what the screen showed at atMs of a meeting (screenText): the text, never the picture; app: the app in front then */
+export type ScreenText = { id: number; meetingId: string; atMs: number; app: string | null; text: string }
 /** speaker: 'me' on the mic; on the other side the name the call app showed talking (callNames), null for Them */
 export type Segment = { id: number; meetingId: string; track: 'me' | 'them'; startMs: number; endMs: number; text: string; speaker: string | null
   /** an echo of the other side found on the mic: kept, but out of the transcript, notes, search and export until shown again */
@@ -100,6 +102,13 @@ const CJK_RUNS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script
 export type Folder = FolderAppearance & { id: string; name: string; createdAt: number; count: number }
 const toFolder = (r: Row): Folder => ({ id: String(r.id), name: String(r.name), createdAt: Number(r.created_at), count: Number(r.count ?? 0), ...folderAppearance(r.icon, r.color) })
 const folderAppearance = (icon: unknown, color: unknown): FolderAppearance => ({ icon: isFolderIcon(icon) ? icon : 'folder', color: isFolderColor(color) ? color : 'default' })
+/** The full-text query for words typed by a person or an AI app: only letters and digits are kept in each word, so nothing
+ * typed can be taken as search syntax; every word must be there, and the last one may be the start of a word. Empty when
+ * there is no word. */
+export const screenMatch = (query: string): string => {
+  const words = query.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).slice(0, 12)
+  return words.map((w, i) => `"${w}"${i === words.length - 1 ? '*' : ''}`).join(' ')
+}
 /** a meeting column's value is not a meeting in the Trash */
 const notTrashed = (col: string) => ` AND ${col} NOT IN (SELECT id FROM meetings WHERE trashed_at IS NOT NULL)`
 const FOLDER_COLS = `sp.*, (SELECT count(*) FROM folder_meetings x WHERE x.folder_id = sp.id${notTrashed('x.meeting_id')}) AS count`
@@ -258,6 +267,17 @@ export class Store {
         folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE, meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
         added_at INTEGER NOT NULL, PRIMARY KEY (folder_id, meeting_id));
       CREATE INDEX IF NOT EXISTS folder_meetings_meeting ON folder_meetings(meeting_id);
+      -- what the screen showed while a meeting recorded, as text only (screenText/index.ts): never a picture. Deleting the
+      -- meeting deletes it (the foreign key), and the search index follows (the trigger).
+      CREATE TABLE IF NOT EXISTS screen_text (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+        at_ms INTEGER NOT NULL, app TEXT, text TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS screen_text_meeting ON screen_text(meeting_id, at_ms);
+      CREATE VIRTUAL TABLE IF NOT EXISTS screen_text_fts USING fts5(text, content='screen_text', content_rowid='id');
+      CREATE TRIGGER IF NOT EXISTS screen_text_ai AFTER INSERT ON screen_text BEGIN
+        INSERT INTO screen_text_fts(rowid, text) VALUES (new.id, new.text); END;
+      CREATE TRIGGER IF NOT EXISTS screen_text_ad AFTER DELETE ON screen_text BEGIN
+        INSERT INTO screen_text_fts(screen_text_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
     `)
     const folderCols = (this.db.prepare('PRAGMA table_info(folders)').all() as Row[]).map((r) => r.name)
     if (!folderCols.includes('icon')) this.db.exec("ALTER TABLE folders ADD COLUMN icon TEXT NOT NULL DEFAULT 'folder'")
@@ -570,6 +590,42 @@ export class Store {
       }
       this.db.exec('COMMIT')
     } catch (e) { this.db.exec('ROLLBACK'); throw e }
+  }
+  /** Adds what the screen showed at atMs. The same text as the meeting's latest row is not added again (a restart of the
+   * reader sends it once more); returns whether a row was added. */
+  addScreenText(meetingId: string, atMs: number, app: string | null, text: string): boolean {
+    const t = text.trim()
+    if (!t) return false
+    const last = this.db.prepare('SELECT text FROM screen_text WHERE meeting_id = ? ORDER BY at_ms DESC, id DESC LIMIT 1').get(meetingId) as Row | undefined
+    if (last && String(last.text) === t) return false
+    this.db.prepare('INSERT INTO screen_text (meeting_id, at_ms, app, text) VALUES (?, ?, ?, ?)').run(meetingId, atMs, app, t)
+    return true
+  }
+  /** what the screen showed during the meeting, in order. fromMs / toMs: only that stretch of the meeting; query: only the
+   * readings with those words in them; limit: at most that many, the earliest first */
+  screenText(meetingId: string, o: { fromMs?: number; toMs?: number; query?: string; limit?: number } = {}): ScreenText[] {
+    const where = ['meeting_id = ?']; const args: Array<string | number> = [meetingId]
+    if (o.fromMs != null) { where.push('at_ms >= ?'); args.push(o.fromMs) }
+    if (o.toMs != null) { where.push('at_ms <= ?'); args.push(o.toMs) }
+    if (o.query != null) {
+      const match = screenMatch(o.query)
+      if (!match) return []
+      where.push('id IN (SELECT rowid FROM screen_text_fts WHERE screen_text_fts MATCH ?)'); args.push(match)
+    }
+    const limit = o.limit != null ? ' LIMIT ?' : ''
+    if (limit) args.push(o.limit!)
+    return (this.db.prepare(`SELECT * FROM screen_text WHERE ${where.join(' AND ')} ORDER BY at_ms, id${limit}`).all(...args) as Row[])
+      .map((r) => ({ id: Number(r.id), meetingId: String(r.meeting_id), atMs: Number(r.at_ms), app: r.app == null ? null : String(r.app), text: String(r.text) }))
+  }
+  /** The meetings whose screen showed these words, best match first, with the moment, the app and a snippet with the words
+   * in **bold**. Meetings in the Trash are left out. Every word must be there; the last is also a start of a word. */
+  searchScreenText(query: string, limit: number): Array<{ meetingId: string; atMs: number; app: string | null; snippet: string }> {
+    const match = screenMatch(query)
+    if (!match) return []
+    return (this.db.prepare(`SELECT s.meeting_id AS meeting_id, s.at_ms AS at_ms, s.app AS app, snippet(screen_text_fts, 0, '**', '**', '…', 24) AS snippet
+      FROM screen_text_fts JOIN screen_text s ON s.id = screen_text_fts.rowid
+      WHERE screen_text_fts MATCH ?${notTrashed('s.meeting_id')} ORDER BY screen_text_fts.rank, s.at_ms LIMIT ?`).all(match, limit) as Row[])
+      .map((r) => ({ meetingId: String(r.meeting_id), atMs: Number(r.at_ms), app: r.app == null ? null : String(r.app), snippet: String(r.snippet) }))
   }
   /** the meeting's lines in order; hidden echo lines left out unless asked for */
   /** last: only the latest lines (the recorder's hover reads a recent tail, however long the meeting runs) */

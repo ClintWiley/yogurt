@@ -15,6 +15,7 @@ import { onMac, osWords } from '../keys'
 import { applyLanguage } from '../i18n'
 import { flushOpenNotes } from '../noteAutosave'
 import { Jargon } from '../components/Jargon'
+import { ScreenTextSettings } from '../components/ScreenTextSettings'
 import { SpokenSetting } from '../components/SpokenSetting'
 import { rememberedScroll, useScrollMemory } from '../useScrollMemory'
 import { MicMenu } from '../components/MicMenu'
@@ -124,6 +125,11 @@ export function Settings({ revision = 0, indexing = false, focus, shortcuts }: {
     if (!prefs) return
     const on = !prefs.openAtLogin
     return general.save(async () => { await window.yogurt.settings.setOpenAtLogin(on); setPrefs(p => p && { ...p, openAtLogin: on }) }, 'settings-login-retry')
+  }
+  const autoStart = () => {
+    if (!prefs) return
+    const on = !prefs.startWhenCallStarts
+    void general.save(async () => { await window.yogurt.settings.setStartWhenCallStarts(on); setPrefs(p => p && { ...p, startWhenCallStarts: on }) }, 'settings-auto-start-retry')
   }
   const autoStop = () => {
     if (!prefs) return
@@ -294,6 +300,16 @@ export function Settings({ revision = 0, indexing = false, focus, shortcuts }: {
             </div>
             <div className="settings-row">
               <div className="settings-row-copy">
+                <p className="settings-label" data-settings-keywords={detectionOffText}>{t('Start recording when a call starts')}</p>
+                <p id="auto-start-description" className="settings-description">{detectionOff ? t('Turn on Detect meetings automatically in Notifications to use this.') : t('Record without asking when Yogurt detects a call. Make sure everyone agrees to be recorded.')}</p>
+              </div>
+              <SettingsToggle data-testid="autostart-toggle" aria-describedby="auto-start-description" disabled={!prefs || detectionOff} role="switch" aria-checked={!!prefs?.startWhenCallStarts} aria-label={t('Start recording when a call starts')} onClick={autoStart}
+                className="settings-toggle">
+                <span className="settings-toggle-knob" />
+              </SettingsToggle>
+            </div>
+            <div className="settings-row">
+              <div className="settings-row-copy">
                 <p className="settings-label" data-settings-keywords={detectionOffText}>{t('Stop recording when the call ends')}</p>
                 <p id="auto-stop-description" className="settings-description">{detectionOff ? t('Turn on Detect meetings automatically in Notifications to use this.') : t('Automatically end the recording a few seconds after you hang up.')}</p>
               </div>
@@ -319,6 +335,10 @@ export function Settings({ revision = 0, indexing = false, focus, shortcuts }: {
             <SpokenSetting />
             <Jargon />
           </div>
+          {onMac() && <>
+            <h2 className="settings-section-heading">{t('Screen text')}</h2>
+            <ScreenTextSettings />
+          </>}
           <h2 className="settings-section-heading">{t('Summary')}</h2>
           <div className="settings-group">
             <div className="settings-row">

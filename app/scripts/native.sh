@@ -8,13 +8,15 @@ set -e
 cd "$(dirname "$0")/.."
 mkdir -p resources/bin
 for name in yogurt-mac yogurt-audio yogurt-mcp; do
-  src=native/$name/main.swift
+  # every .swift file in the helper's folder (main.swift, and any file beside it: yogurt-mac's Screen.swift)
   plist=native/$name/Info.plist
   out=resources/bin/$name
-  if [ -f "$out" ] && [ "$out" -nt "$src" ] && [ "$out" -nt "$plist" ]; then continue; fi
+  fresh=1
+  for src in native/$name/*.swift; do [ "$out" -nt "$src" ] || fresh=0; done
+  if [ -f "$out" ] && [ "$fresh" = 1 ] && [ "$out" -nt "$plist" ]; then continue; fi
   # the plist is embedded so the system's Calendar, Microphone and audio recording prompts have Yogurt's words.
   # 14.4: Core Audio process taps arrived in 14.2, their permission prompt in 14.4
-  xcrun swiftc -O -target arm64-apple-macos14.4 "$src" -o "$out" -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$plist"
+  xcrun swiftc -O -target arm64-apple-macos14.4 native/$name/*.swift -o "$out" -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$plist"
   echo "built $out"
 done
 

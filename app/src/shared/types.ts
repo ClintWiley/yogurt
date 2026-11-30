@@ -326,7 +326,7 @@ export type YogurtApi = {
   settings: {
     /** myName: what the person is called in meetings (their Mac's full name, macName, when they never changed it) */
     setDetectMeetingsAutomatically(on: boolean): Promise<void>
-    get(): Promise<{ detectMeetingsAutomatically: boolean; theme: Theme; openAtLogin: boolean; showInMenuBar: boolean; showNextMeeting: boolean; showRecordingPill: boolean; appVisibility: AppVisibility; /** the language picked; '' follows the Mac */ language: string; /** the language in use */ locale: string; /** the Mac's language, among Yogurt's */ systemLocale: string; myName: string; macName: string; /** a recording stops by itself when its call ends (off: ask first) */ stopWhenCallEnds: boolean; recordingReminder: boolean; liveTranscript: boolean; transcriptionTiming: TranscriptionTiming; summaryTiming: SummaryTiming; includeRecordingCredit: boolean; keepRecordings: boolean; /** personal jargon, spelled as typed */ jargon: string[]; /** the language people speak in meetings */ spoken: import('./spoken').Spoken; /** default summary language; '' follows the meeting */ summaryLanguage: string }>
+    get(): Promise<{ detectMeetingsAutomatically: boolean; theme: Theme; openAtLogin: boolean; showInMenuBar: boolean; showNextMeeting: boolean; showRecordingPill: boolean; appVisibility: AppVisibility; /** the language picked; '' follows the Mac */ language: string; /** the language in use */ locale: string; /** the Mac's language, among Yogurt's */ systemLocale: string; myName: string; macName: string; /** a recording starts by itself when a call starts (off: offer the card) */ startWhenCallStarts: boolean; /** the call window's text is read while a meeting records */ screenText: boolean; screenTextScope: 'call' | 'display'; screenTextApps: string[]; /** a recording stops by itself when its call ends (off: ask first) */ stopWhenCallEnds: boolean; recordingReminder: boolean; liveTranscript: boolean; transcriptionTiming: TranscriptionTiming; summaryTiming: SummaryTiming; includeRecordingCredit: boolean; keepRecordings: boolean; /** personal jargon, spelled as typed */ jargon: string[]; /** the language people speak in meetings */ spoken: import('./spoken').Spoken; /** default summary language; '' follows the meeting */ summaryLanguage: string }>
     /** blank goes back to the Mac's full name */
     setName(name: string): Promise<void>
     setTheme(v: Theme): Promise<void>
@@ -335,6 +335,15 @@ export type YogurtApi = {
     setShowNextMeeting(on: boolean): Promise<void>
     setShowRecordingPill(on: boolean): Promise<void>
     setAppVisibility(choice: AppVisibility): Promise<void>
+    setStartWhenCallStarts(on: boolean): Promise<void>
+    /** Reading the text of the call's window while a meeting records. granted: the Mac's Screen Recording answer when turned on (null: not asked, or no such thing here) */
+    setScreenText(on: boolean): Promise<{ granted: boolean | null } | undefined>
+    /** 'display': the whole display, the person's own choice; 'call': the call window only */
+    setScreenTextScope(scope: 'call' | 'display'): Promise<void>
+    /** the apps read beside the call window, by bundle id; gives the list as saved */
+    setScreenTextApps(ids: string[]): Promise<string[]>
+    /** the apps running now that the person can pick */
+    screenTextRunningApps(): Promise<Array<{ id: string; name: string }>>
     setStopWhenCallEnds(on: boolean): Promise<void>
     setLiveTranscript(on: boolean): Promise<void>
     setTranscriptionTiming(value: TranscriptionTiming): Promise<void>

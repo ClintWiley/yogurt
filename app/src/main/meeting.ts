@@ -156,6 +156,12 @@ export function resumeMeeting(id: string, append: { part: number; startMs: numbe
 }
 
 /** Called only after the active helper accepted the pause/resume command. */
+/** How long the recording now has been paused so far, a pause in progress included: what the meeting's own clock leaves out */
+export function pausedMsOf(id: string): number {
+  if (active?.id !== id || !clock) return 0
+  return clock.pausedMs + (clock.pausedAt === null ? 0 : Math.max(0, Date.now() - clock.pausedAt))
+}
+
 export function pauseMeetingClock(id: string, paused: boolean) {
   if (active?.id !== id || !clock) return
   const now = Date.now()
