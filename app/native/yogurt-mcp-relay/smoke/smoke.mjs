@@ -71,7 +71,7 @@ const exitsWithin = (r, ms) => Promise.race([r.exited, sleep(ms).then(() => 'sti
   server.kill()
 }
 
-// ponytail: only the Mac helper reconnects after Yogurt restarts; drop this once the relay does too
+// only the Mac helper reconnects after Yogurt restarts so far; the Windows and Linux relay still exits
 const reconnects = process.platform === 'darwin'
 
 // 2. Yogurt restarting keeps the session; the person quitting it ends the session

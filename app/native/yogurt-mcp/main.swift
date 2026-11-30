@@ -16,7 +16,7 @@ let profile = env["YOGURT_USER_DATA"] ?? (NSHomeDirectory() + "/Library/Applicat
 let path = profile + "/mcp.sock"
 /// Yogurt leaves this in the profile when the person quits it, and removes it when they open it again (#147)
 let quitMarker = profile + "/" + "quit-by-user"
-let quitByPerson = { FileManager.default.fileExists(atPath: quitMarker) }
+func quitByPerson() -> Bool { FileManager.default.fileExists(atPath: quitMarker) }
 
 func connectOnce() -> Int32? {
   let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -41,6 +41,16 @@ func writeAll(_ fd: Int32, _ bytes: ArraySlice<UInt8>) -> Bool {
   return true
 }
 
+/// Yogurt's socket within tries half-seconds, unless the person quit it.
+func waitForYogurt(tries: Int) -> Int32? {
+  for _ in 0..<tries {
+    if quitByPerson() { return nil }
+    if let f = connectOnce() { return f }
+    usleep(500_000)
+  }
+  return nil
+}
+
 var fd = connectOnce()
 if fd == nil && env["YOGURT_MCP_NO_LAUNCH"] == nil {
   // the person quit Yogurt: an AI app doesn't bring it back until they open it themselves (#147)
@@ -51,7 +61,7 @@ if fd == nil && env["YOGURT_MCP_NO_LAUNCH"] == nil {
   open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
   open.arguments = ["-g", "-b", "so.yogurt.app", "--args", "--hidden", "--started-by=ai-app"]
   try? open.run(); open.waitUntilExit()
-  for _ in 0..<60 { if let f = connectOnce() { fd = f; break }; usleep(500_000) }
+  fd = waitForYogurt(tries: 60)
 }
 guard let first = fd else { fail("Yogurt isn't running, and it couldn't be opened. Open Yogurt, then try again.") }
 
@@ -59,16 +69,6 @@ guard let first = fd else { fail("Yogurt isn't running, and it couldn't be opene
 let state = NSCondition()
 var sock = first
 var initialize: [UInt8]?
-
-/// The Yogurt that went away is back within a minute, unless the person quit it.
-func waitForYogurt() -> Int32? {
-  for _ in 0..<120 {
-    if quitByPerson() { return nil }
-    if let f = connectOnce() { return f }
-    usleep(500_000)
-  }
-  return nil
-}
 
 // Yogurt's answers → stdout; Yogurt going away for good ends the helper
 Thread.detachNewThread {
@@ -78,7 +78,7 @@ Thread.detachNewThread {
   while true {
     let n = read(current, &buf, buf.count)
     if n <= 0 {
-      guard let next = waitForYogurt() else { exit(0) }
+      guard let next = waitForYogurt(tries: 120) else { exit(0) }
       state.lock()
       close(current)
       current = next
