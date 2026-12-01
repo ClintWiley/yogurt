@@ -222,6 +222,10 @@ func watchScreen(every ms: Int, scope: ScreenScope, fast: Bool, once: Bool) -> N
     emitLine(["t": Int(Date().timeIntervalSince1970 * 1000), "error": "nothing-to-read"])
     exit(once ? 1 : 0)
   }
+  // A command-line tool has no connection to the window server until it asks for one. ScreenCaptureKit's window filter asserts
+  // (and ends the process) without it, so it is made here, before anything is captured.
+  _ = NSApplication.shared
+  _ = CGMainDisplayID()
   let parent = getppid()
   // Yogurt closing our stdin (or quitting) ends the watch
   if !once { FileHandle.standardInput.readabilityHandler = { h in if h.availableData.isEmpty { quit() } } }
