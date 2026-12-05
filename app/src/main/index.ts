@@ -34,7 +34,7 @@ import { isAppRoute } from '../shared/routes'
 import { resumesNote } from '../shared/agendaNote'
 import { relaunchOptions, stripAppImageEnv } from './relaunch'
 import { capabilities, micListHelper, platformOf, supportedKinds } from '../shared/platform'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, net, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { basename, join } from 'node:path'
@@ -43,8 +43,8 @@ import { isFake, isPreview, modelsFolder, userDataDir } from './paths'
 import { ensureDesktopEntry } from './linuxDesktopEntry'
 import { linkInArgs, linkRoute, registersLinks } from './meetingLink'
 import { logToFile, watchMainThread } from './log'
-import { beginReminderOnboarding, meetingRemindersSetting, detectsMeetings, includesRecordingCredit, tellsSpeakersApart, loadSettings, localeOf, keepsRecording, recordingReminderOn, spokenSetting, stopsWhenCallEnds, updateSettings, migrateVisibility, visibilityOf, summaryLanguageSetting } from './settings'
-import { CALL_GONE_MS, callOnMic, micPids, useCallApps, watchEveryMs, type MicApp } from './detect'
+import { beginReminderOnboarding, meetingRemindersSetting, detectsMeetings, includesRecordingCredit, tellsSpeakersApart, loadSettings, localeOf, keepsRecording, recordingReminderOn, screenTextApps, screenTextOn, screenTextWholeDisplay, spokenSetting, startsWhenCallStarts, stopsWhenCallEnds, updateSettings, migrateVisibility, visibilityOf, summaryLanguageSetting } from './settings'
+import { CALL_GONE_MS, callOnMic, micPids, useCallApps, watchEveryMs, type MicApp, type Prompt } from './detect'
 import { systemLocale } from './locale'
 import { onLanguage, setLanguage, t } from '../shared/i18n'
 import bundledCatalog from '../../../catalog/catalog.json'
@@ -76,7 +76,7 @@ import { createSignals } from './detectSignals'
 import { createMicWatch, spawnHelperWatch } from './micWatch'
 import { Watcher } from './watch'
 import { createPrompts } from './prompts'
-import { activeMeeting, bindMeetingApp, changeAttendee, getMeeting, initMeetings, onMeetingBound, onMeetingChange, onMeetingStart, onMeetingStop, onMeetingStopSaved, createFolderNote, publishMeetingChange, refreshEventSnapshots, linkEvent, unlinkEvent, prepareMeeting, startPreparedMeeting, resumeMeeting, pauseMeetingClock, renameMeeting, retryStopSave, setAttendees, startMeeting, stopMeeting, stopSavePending, withStopState } from './meeting'
+import { activeMeeting, bindMeetingApp, changeAttendee, getMeeting, initMeetings, onMeetingBound, onMeetingChange, onMeetingStart, onMeetingStop, onMeetingStopSaved, createFolderNote, publishMeetingChange, refreshEventSnapshots, linkEvent, unlinkEvent, prepareMeeting, startPreparedMeeting, resumeMeeting, pauseMeetingClock, pausedMsOf, renameMeeting, retryStopSave, setAttendees, startMeeting, stopMeeting, stopSavePending, withStopState } from './meeting'
 import { deleteMeeting } from './deleteMeeting'
 import { emptyTrash, moveToTrash, purgeTrash } from './trash'
 import { createFinishingPass } from './finishingPass'
@@ -85,8 +85,10 @@ import { hookMics } from './mics'
 import { activeCapture, audioHelperPath, hookCapture, joinParts, onCaptureStart, onRecordingEvent, prepareAppend, recordingFinished, recordingPaused, recordingSettled, rejoinInterrupted, setMicMuted, setRecordingPaused, settleRecording, tell, type WarnCode } from './capture'
 import { createWidget } from './widget'
 import { liveSilentMs, hookTranscription, transcribing, transcribeRecorded, onWhisperGpuOff, meetingLanguage, settleTranscription, speechLocaleFor, spokenChanged, transcriptionBacklogMs, stopTranscriptionServer, releaseIdleSpeech, transcriptFinished, cancelTranscript, stopTranscript, transcriptOpen, transcriptPartials, readDictation, warmDictation } from './asr'
-import { hookCallNames, type Watch } from './callNames'
+import { hookCallNames, watchIds, type Watch } from './callNames'
 import { helperWatch, killAllWatches } from './callNames/watch'
+import { hookScreenText } from './screenText'
+import { helperScreenWatch, killAllScreenWatches } from './screenText/watch'
 import { macFullName } from './user'
 import { setJargon, setOwnerName } from './vocab'
 import { cleanJargon } from '../shared/jargon'
@@ -225,6 +227,10 @@ let detectionChanged = (_on: boolean) => {}
 let appIconChanged = (_value: AppIcon) => {}
 let recordingIndicatorChanged = (_value: RecordingIndicator) => {}
 let displayNotch: DisplayNotch | null = null
+/** the apps running, as fake mode shows them to a test (a password manager among them: it must never be offered) */
+const FAKE_SCREEN_APPS = [{ id: 'com.apple.iWork.Keynote', name: 'Keynote' }, { id: 'com.microsoft.Powerpoint', name: 'PowerPoint' }, { id: 'com.1password.1password', name: '1Password' }]
+/** Settings changed what screen text reads: the meeting recording now follows at once (set where screen text is hooked up) */
+let screenTextChanged = () => {}
 let sendWidgetTranscript = (_channel: string, _value: unknown) => {}
 /** the app's logo for a Linux window: packed next to the app (electron-builder.yml's linux extraResources), or the build folder's in dev */
 function linuxWindowIcon(): string {
@@ -512,6 +518,13 @@ function startDetection(refreshCalendarLinks: () => void, mics: ReturnType<typeo
     autoStop: (m) => { widget.callEnded(m.id); stopMeeting(m.id, 'call-ended'); prompts.stopped(m) },
     silentMs: () => { if (isFake() && fakeSilence !== undefined) return fakeSilence; const m = activeMeeting(); return m ? liveSilentMs(m.id) : 0 },
     autoStopOn: () => stopsWhenCallEnds(loadSettings(join(userDataDir(), 'settings.json'))),
+    // the call started: record in the background (the pill shows it), without opening the note or taking focus. Nothing
+    // started (a finished note for this event keeps its guarded Resume, or the start failed): the watcher offers the card.
+    autoStart: (p) => {
+      // start first, then ask which meeting is recording: a finished note comes back without becoming the active one
+      try { const m = startMeeting(callNote(p)); return activeMeeting()?.id === m.id } catch (e) { console.error('auto-start failed', e); return false }
+    },
+    autoStartOn: () => startsWhenCallStarts(loadSettings(join(userDataDir(), 'settings.json'))),
     // no "Take notes?" while onboarding is still on screen
     ready: () => !onboardingShowing(),
     // fake mode: tests can shorten the grace
@@ -522,7 +535,7 @@ function startDetection(refreshCalendarLinks: () => void, mics: ReturnType<typeo
   onMeetingStop(() => { watcher.cleared() })
   const prompts = createPrompts({
     windowVisible: () => !!win && win.isVisible() && !win.isMinimized(),
-    takeNotes: (p) => begin({ title: p.title || t('{app} call', { app: p.app ?? '' }).trim(), event: p.event, app: p.app }),
+    takeNotes: (p) => begin(callNote(p)),
     stop: (id) => { stopMeeting(id, 'card') },
     dismissed: (key) => watcher.dismiss(key),
     keepGoing: () => watcher.keepGoing(),
@@ -630,6 +643,8 @@ function startDetection(refreshCalendarLinks: () => void, mics: ReturnType<typeo
   updateWidgetVisibility = widget.visibilityChanged
   pillInBackground = widget.inBackground; isPillWindow = widget.isWindow
   sendWidgetTranscript = widget.transcript
+  /** The note a detected call starts, from the card or by itself */
+  function callNote(p: Prompt) { return { title: p.title || t('{app} call', { app: p.app ?? '' }).trim(), event: p.event, app: p.app } }
   /** The one way notes start: the card's Take notes, and home's Start notes and New note. Opens the note. */
   function begin(p: { title: string; event: CalEvent | null; app: string | null; folderId?: string }, present = true) {
     const alreadyRecording = !!activeMeeting()
@@ -694,7 +709,7 @@ function startDetection(refreshCalendarLinks: () => void, mics: ReturnType<typeo
   const pauseRecording = (id: unknown, paused: unknown) => {
     if (!isId(id) || typeof paused !== 'boolean' || activeMeeting()?.id !== id) return false
     const changed = setRecordingPaused(id, paused)
-    if (changed) { pauseMeetingClock(id, paused); win?.webContents.send('meetings:changed') }
+    if (changed) { pauseMeetingClock(id, paused); screenTextChanged(); win?.webContents.send('meetings:changed') }
     return changed
   }
   ipcMain.handle('meetings:set-paused', (_e, id: unknown, paused: unknown) => pauseRecording(id, paused))
@@ -865,6 +880,12 @@ app.whenReady().then(() => {
   const preferences = hookPreferences({
     speakersApartChanged: () => speakersApartChanged?.(),
     detectionChanged: on => detectionChanged(on),
+    screenText: {
+      changed: () => screenTextChanged(),
+      // the Mac's own Screen Recording prompt, from a helper that belongs to Yogurt (so it is Yogurt that is allowed); no such thing in fake mode or off a Mac
+      ask: async () => (process.platform === 'darwin' && !isFake() ? ((await runHelper(['screen-auth'])) as { granted?: boolean }).granted ?? null : null),
+      apps: async () => (isFake() ? FAKE_SCREEN_APPS : process.platform === 'darwin' ? ((await runHelper(['screen-apps'])) as { apps?: Array<{ id: string; name: string }> }).apps ?? [] : []),
+    },
     usedGranola,
     appIconChanged: value => appIconChanged(value),
     recordingIndicatorChanged: value => recordingIndicatorChanged(value),
@@ -952,6 +973,25 @@ app.whenReady().then(() => {
     onStart: onMeetingStart, onStop: onMeetingStop, onCapture: onCaptureStart, onBind: onMeetingBound, micPids: (app) => micPidsNow(app),
   })
   if (process.platform === 'darwin' || process.platform === 'win32') callWindowOf = (id) => callNames.callWindow(id)
+  // text on the screen while a meeting records (a Mac prototype, off unless "screenText": true is in settings.json):
+  // read only for the length of a meeting, saved as text with it, never as pictures
+  if (process.platform === 'darwin' && !isFake()) {
+    const screenText = hookScreenText({
+      store, watch: helperScreenWatch(helperPath), active: activeMeeting, paused: recordingPaused, pausedMs: pausedMsOf,
+      warn: (message) => { if (Notification.isSupported()) new Notification({ title: t('Screen text'), body: message, silent: true }).show() },
+      enabled: () => screenTextOn(loadSettings(join(userDataDir(), 'settings.json'))),
+      // what may be read: the call window of the app the meeting is in (any call app for one started by hand), the apps
+      // the person named, and the whole display only if the person chose that: read from the settings at each meeting start
+      reach: (m) => {
+        const s = loadSettings(join(userDataDir(), 'settings.json'))
+        return { callApps: watchIds(m.app), also: screenTextApps(s), display: screenTextWholeDisplay(s) }
+      },
+      // the system's own Screen Recording prompt (yogurt-mac screen-auth), once per run of Yogurt
+      askPermission: () => runHelper(['screen-auth']),
+      onStart: onMeetingStart, onStop: onMeetingStop,
+    })
+    screenTextChanged = () => screenText.refresh()
+  }
   if (process.platform === 'darwin' || process.platform === 'win32') lookForCallOf = (app, back) => callNames.lookForCall(app, back)
   // Windows and Linux: whisper left the graphics card in a meeting, so the speed check (timed with it) runs again next start
   onWhisperGpuOff(() => speedStore(speedFile()).forget())
@@ -1559,7 +1599,8 @@ app.whenReady().then(() => {
     transcribeWaiting: () => transcribeWaiting(),
   })
   onMeetingStopSaved(() => void transcribeWaiting())
-  app.on('will-quit', killAllWatches)
+  // one listener for both readers: Node warns of a leak at more than 10 will-quit listeners, and there are 10 already
+  app.on('will-quit', () => { killAllWatches(); killAllScreenWatches() })
   app.on('will-quit', killAllHelpers)
   let flushToken = 0
   const flushRenderer = (): Promise<boolean> => {

@@ -188,6 +188,82 @@ describe('start cards', () => {
   })
 })
 
+describe('starts by itself when a call starts', () => {
+  let autoStart: boolean
+  /** what autoStart reports: a recording started (false: a finished note needs Resume, or the start failed) */
+  let starts: boolean
+  beforeEach(() => {
+    autoStart = true; starts = true
+    w = new Watcher({
+      read: async () => reading, now: () => clock, active: () => active,
+      bindApp: (_id, app) => (active = { ...active!, app }),
+      offer: (p) => log.push('offer:' + p.key), askStop: () => log.push('stop'), hide: () => log.push('hide'),
+      autoStart: (p) => { log.push('start:' + p.key); return starts },
+      autoStartOn: () => autoStart,
+      autoStop: (m) => log.push('auto:' + m.id), autoStopOn: () => true,
+    })
+  })
+  it('starts the recording instead of offering a card', async () => {
+    reading = { micApps: [zoom], events: [] }
+    await w.tick()
+    expect(log).toEqual(['start:app:us.zoom.xos'])
+  })
+  it('offers the card when the setting is off', async () => {
+    autoStart = false
+    reading = { micApps: [zoom], events: [] }
+    await w.tick()
+    expect(log).toEqual(['offer:app:us.zoom.xos'])
+  })
+  it('does not start while onboarding is still showing', async () => {
+    w = new Watcher({
+      read: async () => reading, now: () => clock, active: () => active,
+      bindApp: (_id, app) => (active = { ...active!, app }),
+      offer: (p) => log.push('offer:' + p.key), askStop: () => log.push('stop'), hide: () => log.push('hide'),
+      autoStart: (p) => { log.push('start:' + p.key); return true }, autoStartOn: () => true, ready: () => false,
+    })
+    reading = { micApps: [zoom], events: [] }
+    await w.tick()
+    expect(log).toEqual([])
+  })
+  it('nothing started: tries once, offers the card instead, and takes it down when the call ends', async () => {
+    starts = false
+    reading = { micApps: [zoom], events: [ev()] }
+    await w.tick(); await w.tick()
+    expect(log).toEqual(['start:event:e1:' + clock, 'offer:event:e1:' + clock])
+    // the card stays up through a short gap, and goes once the call has been over for 2 minutes
+    reading = { micApps: [], events: [ev()] }
+    await w.tick()
+    expect(log.at(-1)).not.toBe('hide')
+    clock += 2 * MIN; await w.tick()
+    expect(log.at(-1)).toBe('hide')
+  })
+  it('a mic blip in the middle of an auto-started call does not start it again', async () => {
+    reading = { micApps: [zoom], events: [] }
+    await w.tick()
+    // `active` stays null in this test, so every look is an idle one: a gap under 2 minutes is the same call, not a new one
+    for (const gap of [3_000, 20_000, 90_000]) {
+      reading = { micApps: [], events: [] }; clock += gap; await w.tick()
+      reading = { micApps: [zoom], events: [] }; clock += 3_000; await w.tick()
+    }
+    expect(log).toEqual(['start:app:us.zoom.xos'])
+  })
+  it('never restarts a call the person finished, and starts the next call', async () => {
+    reading = { micApps: [zoom], events: [] }
+    await w.tick()
+    active = meeting(); w.cleared()
+    await w.tick()
+    // Finish in Yogurt while Zoom still holds the mic
+    active = null; w.cleared()
+    await w.tick(); await w.tick()
+    expect(log).toEqual(['start:app:us.zoom.xos'])
+    reading = { micApps: [], events: [] }
+    await w.tick()
+    reading = { micApps: [zoom], events: [] }
+    await w.tick()
+    expect(log).toEqual(['start:app:us.zoom.xos', 'start:app:us.zoom.xos'])
+  })
+})
+
 describe('stop nudge', () => {
   beforeEach(() => { active = meeting(); silent = 60_000 })
 
