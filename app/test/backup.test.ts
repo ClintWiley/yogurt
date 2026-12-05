@@ -104,6 +104,27 @@ describe('backup merge', () => {
     expect(mergeBackup(into.db, from.db)).toEqual({ added: [], skipped: 2 })
   })
 
+  it('carries what the screen showed during a meeting, in order, with its search index, and never into a meeting that is already here', () => {
+    const from = fresh(), into = fresh()
+    const m = fill(from, 'Pricing', 'pricing')
+    from.addScreenText(m.id, 5_000, 'Keynote', 'Gustine rollout slide')
+    from.addScreenText(m.id, 1_000, 'Slack', 'thread about conduit permits')
+    // a meeting already here keeps its own screen text, and the backup's copy of it is not added on top
+    const shared = fill(from, 'Weekly sync', 'budget')
+    from.addScreenText(shared.id, 1, 'Zoom', 'text only the backup has')
+    into.db.prepare('INSERT INTO meetings (id, title, started_at, attendees, state) VALUES (?, ?, ?, ?, ?)').run(shared.id, 'My own title', 1, '[]', 'done')
+    into.addScreenText(shared.id, 7, 'Zoom', 'text I already have')
+
+    expect(mergeBackup(into.db, from.db)).toEqual({ added: [m.id], skipped: 1 })
+    expect(into.screenText(m.id).map((r) => [r.atMs, r.app, r.text])).toEqual([[1_000, 'Slack', 'thread about conduit permits'], [5_000, 'Keynote', 'Gustine rollout slide']])
+    expect(into.screenText(shared.id).map((r) => r.text)).toEqual(['text I already have'])
+    // the carried text is searchable, and deleting the meeting takes it and its index away
+    expect((into.db.prepare("SELECT rowid FROM screen_text_fts WHERE screen_text_fts MATCH 'conduit'").all() as unknown[]).length).toBe(1)
+    into.deleteMeeting(m.id)
+    expect((into.db.prepare("SELECT rowid FROM screen_text_fts WHERE screen_text_fts MATCH 'conduit'").all() as unknown[]).length).toBe(0)
+    expect(into.db.prepare("INSERT INTO screen_text_fts(screen_text_fts) VALUES ('integrity-check')").run()).toBeTruthy()
+  })
+
   it('finds imported text in search, never the hidden lines', () => {
     const from = fresh(), into = fresh()
     fill(into, 'Mine', 'roadmap')
@@ -160,7 +181,7 @@ describe('backup merge', () => {
 
   it('knows every table that holds a meeting\'s rows, and every table is one of them', () => {
     const s = fresh()
-    expect(meetingTables(s.db).map((t) => t.table).sort()).toEqual(['chat_turns', 'folder_meetings', 'library_chunks', 'library_sources', 'notes', 'recording_speakers', 'segments', 'transcription_drafts'])
+    expect(meetingTables(s.db).map((t) => t.table).sort()).toEqual(['chat_turns', 'folder_meetings', 'library_chunks', 'library_sources', 'notes', 'recording_speakers', 'screen_text', 'segments', 'transcription_drafts'])
     // a new table that is not tied to a meeting would be left out of backups: decide what a backup does with it, then list it here
     const all = (s.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts%'").all() as Array<{ name: string }>).map((r) => r.name)
     expect(all.filter((t) => t !== 'meetings' && !meetingTables(s.db).some((m) => m.table === t)).sort()).toEqual(['companion_changes', 'companion_devices', 'companion_meta', 'conversation_turns', 'conversations', 'folders', 'own_emails', 'people'])

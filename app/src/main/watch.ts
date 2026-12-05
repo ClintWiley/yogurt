@@ -22,6 +22,10 @@ export type WatchDeps = {
   autoStop?(m: Meeting): void
   /** the "Stop recording when the call ends" setting; off or missing: ask instead */
   autoStopOn?(): boolean
+  /** start the recording because a call started (no card); false when nothing started, so the card offers instead */
+  autoStart?(p: Prompt): boolean
+  /** the "Start recording when a call starts" setting; off or missing: offer the card instead */
+  autoStartOn?(): boolean
   /** how long the call must be gone (CALL_GONE_MS unless fake mode says) */
   graceMs?: number
   /** the call names reader's view of the meeting's call window: null before a call window with people was seen */
@@ -152,6 +156,14 @@ export class Watcher {
       return
     }
     if (this.shown === p.key) return
+    // "Start recording when a call starts": record in the background, no card. The call is marked as offered either way,
+    // so one call is tried once; nothing started (a finished note for this event keeps its guarded Resume, or the start
+    // failed) falls through to the card. A Finish during the call never restarts it: stopping dismisses its offer above.
+    if (this.d.autoStart && this.d.autoStartOn?.()) {
+      this.calls.set(p.app ?? p.key, { last: now, key: p.key, at: now })
+      console.info(`CALL auto-start app=${p.app}`)
+      if (this.d.autoStart(p)) return
+    }
     this.shown = p.key
     this.shownApp = p.app ?? p.key
     this.calls.set(p.app ?? p.key, { last: now, key: p.key, at: now })
